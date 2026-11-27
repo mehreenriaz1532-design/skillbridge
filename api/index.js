@@ -87,12 +87,12 @@ async function upload(type, b64) {
 }
 // Password-reset email through Brevo (free plan, verified sender address).
 async function mail(to, subject, html) {
-  if (!BK || !MF) throw new Error('Email is not configured');
+  if (!BK || !MF) throw E('Email is not set up yet. The site owner must add BREVO_API_KEY and MAIL_FROM in the hosting settings.', 503);
   const r = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST', headers: { 'api-key': BK, 'Content-Type': 'application/json' },
     body: JSON.stringify({ sender: { email: MF, name: 'SkillBridge' }, to: [{ email: to }], subject, htmlContent: html }),
   });
-  if (!r.ok) throw new Error(await r.text());
+  if (!r.ok) { console.error('Brevo error', r.status, await r.text()); throw E('The email could not be sent. The site owner must check the Brevo API key and the verified sender address.', 502); }
 }
 
 const enrolled = async (tid, cid) => {
@@ -154,6 +154,7 @@ async function route(a, b, me, adm) {
     }
     case 'forgot': {
       // Always answer the same way so nobody can test which CNICs/emails exist.
+      if (!BK || !MF) throw E('Email is not set up yet. The site owner must add BREVO_API_KEY and MAIL_FROM in the hosting settings.', 503);
       const q = S(b.who), d = digits(q);
       const [t] = await db(d.length === 13 ? `trainees?cnic=eq.${d}&select=id,email,first_name` : `trainees?email=eq.${enc(q.toLowerCase())}&select=id,email,first_name&limit=1`);
       if (t) {
