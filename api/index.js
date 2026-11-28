@@ -19,7 +19,7 @@ const COLS = {
   modules: ['course_id', 'title', 'description', 'icon', 'position', 'published'],
   lessons: ['module_id', 'title', 'content', 'video_url', 'position'],
   questions: ['module_id', 'question', 'options', 'answer'],
-  live_classes: ['course_id', 'title', 'starts_at', 'link', 'notes'],
+  live_classes: ['course_id', 'title', 'starts_at', 'link', 'notes', 'instructor', 'duration_min', 'zoom_id', 'passcode'],
   announcements: ['title', 'body', 'pinned'],
   gallery: ['image_url', 'caption', 'link', 'position'],
 };
@@ -196,11 +196,22 @@ async function route(a, b, me, adm) {
         db(`progress?trainee_id=eq.${me.id}&select=lesson_id`),
         db(`certificates?trainee_id=eq.${me.id}&revoked=eq.false&select=*`),
         db(`payments?trainee_id=eq.${me.id}&select=course_id,status,created_at&order=created_at.desc`),
-        en.length ? db(`live_classes?or=(course_id.is.null,course_id.in.(${en.join(',')}))&starts_at=gte.${enc(new Date(Date.now() - 72e5).toISOString())}&order=starts_at&limit=10`) : [],
+        en.length ? db(`live_classes?select=*,courses(title)&or=(course_id.is.null,course_id.in.(${en.join(',')}))&starts_at=gte.${enc(new Date(Date.now() - 72e5).toISOString())}&order=starts_at&limit=10`) : [],
         settings(),
       ]);
       if (!t[0]) throw E('Please login', 401);
       return { me: t[0], courses, done: done.map((d) => d.lesson_id), certs, pays, live, pass: st.pass_percent || 60 };
+    }
+    case 'live': {
+      // Public schedule. The join link, meeting ID and passcode are sent only to students who may join.
+      const now = Date.now();
+      const rows = await db(`live_classes?select=*,courses(title)&starts_at=gte.${enc(new Date(now - 3 * 36e5).toISOString())}&order=starts_at&limit=30`);
+      const en = me ? (await db(`enrollments?trainee_id=eq.${me.id}&select=course_id`)).map((e) => e.course_id) : [];
+      return rows.filter((l) => +new Date(l.starts_at) + (l.duration_min || 60) * 6e4 >= now).map((l) => {
+        const access = !!me && (!l.course_id || en.includes(l.course_id));
+        if (!access) { delete l.link; delete l.zoom_id; delete l.passcode; }
+        return { ...l, access };
+      });
     }
     case 'enroll': {
       need(me);
