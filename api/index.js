@@ -22,6 +22,7 @@ const COLS = {
   live_classes: ['course_id', 'title', 'starts_at', 'link', 'notes', 'instructor', 'duration_min', 'zoom_id', 'passcode'],
   announcements: ['title', 'body', 'pinned'],
   gallery: ['image_url', 'caption', 'link', 'position'],
+  resources: ['course_id', 'lesson_id', 'title', 'file_path', 'link_url', 'position'],
 };
 const SETTING_KEYS = ['hero_title', 'hero_sub', 'about', 'hero_images', 'pass_percent', 'exam_questions', 'pay_info', 'faqs', 'hero_cta', 'hero_interval', 'contact_whatsapp', 'show_stats', 'stats_min', 'hero_fit', 'marquee_on', 'contact_email', 'contact_phone', 'contact_address'];
 // Legacy service_role keys are JWTs ("eyJ...") and also go in Authorization; new sb_secret_ keys only use apikey.
@@ -73,17 +74,19 @@ async function ai(messages, json) {
   throw E('AI service error: ' + last, 502);
 }
 // Admin uploads (images / PDF) go to the public Supabase Storage bucket "media".
-async function upload(type, b64) {
+async function upload(type, b64, priv) {
   const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' }[type];
   if (!ext) throw E('Only JPG, PNG, WebP images and PDF files are allowed');
+  if (priv && ext !== 'pdf') throw E('Course materials must be PDF files');
   const buf = Buffer.from(String(b64 || ''), 'base64');
   if (!buf.length || buf.length > 3e6) throw E('File is too large (max 3 MB)');
   const magic = { jpg: 'ffd8', png: '89504e47', webp: '52494646', pdf: '25504446' }[ext];
   if (buf.subarray(0, magic.length / 2).toString('hex') !== magic) throw E('This file does not look like a valid ' + ext.toUpperCase());
   const path = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
-  const r = await fetch(`${SU}/storage/v1/object/media/${path}`, { method: 'POST', headers: { ...H, 'Content-Type': type }, body: buf });
-  if (!r.ok) throw E('Upload failed. Did you run schema3.sql (it creates the media bucket)? ' + (await r.text()).slice(0, 150), 502);
-  return `${SU}/storage/v1/object/public/media/${path}`;
+  const bucket = priv ? 'course-files' : 'media';
+  const r = await fetch(`${SU}/storage/v1/object/${bucket}/${path}`, { method: 'POST', headers: { ...H, 'Content-Type': type }, body: buf });
+  if (!r.ok) throw E(`Upload failed. Did you run ${priv ? 'schema7.sql' : 'schema3.sql'} (it creates the storage bucket)? ` + (await r.text()).slice(0, 150), 502);
+  return priv ? path : `${SU}/storage/v1/object/public/media/${path}`;
 }
 // Password-reset email through Brevo (free plan, verified sender address).
 async function mail(to, subject, html) {
@@ -213,6 +216,23 @@ async function route(a, b, me, adm) {
         return { ...l, access };
       });
     }
+    case 'resources': {
+      need(me); await enrolled(me.id, b.course_id);
+      const rs = await db(`resources?course_id=eq.${b.course_id | 0}&select=id,title,lesson_id,file_path,link_url&order=position,id`);
+      return rs.map((r) => ({ id: r.id, title: r.title, lesson_id: r.lesson_id, type: r.file_path ? 'pdf' : 'link' }));
+    }
+    case 'file': {
+      // Students get a temporary signed link (1 hour). The PDF bucket itself is private.
+      need(me);
+      const [r] = await db(`resources?id=eq.${b.id | 0}&select=*`);
+      if (!r) throw E('File not found', 404);
+      await enrolled(me.id, r.course_id);
+      if (!r.file_path) return { url: r.link_url };
+      const s = await fetch(`${SU}/storage/v1/object/sign/course-files/${encodeURIComponent(r.file_path)}`, { method: 'POST', headers: H, body: JSON.stringify({ expiresIn: 3600 }) });
+      const j = await s.json().catch(() => ({}));
+      if (!s.ok || !j.signedURL) throw E('Could not open this file. Please tell the admin.', 502);
+      return { url: `${SU}/storage/v1${j.signedURL}` };
+    }
     case 'enroll': {
       need(me);
       const [c] = await db(`courses?id=eq.${b.course_id | 0}&published=eq.true&select=id,price`);
@@ -305,6 +325,7 @@ async function route(a, b, me, adm) {
         live_classes: 'live_classes?select=*&order=starts_at.desc',
         announcements: 'announcements?select=*&order=created_at.desc',
         gallery: 'gallery?select=*&order=position,id',
+        resources: 'resources?select=*,courses(title),lessons(title)&order=course_id,position,id',
         payments: 'payments?select=*,trainees(first_name,last_name,cnic),courses(title)&order=created_at.desc&limit=300',
         trainees: 'trainees?select=id,cnic,first_name,last_name,email,phone,created_at&order=created_at.desc&limit=500',
         certificates: 'certificates?select=*,trainees(first_name,last_name,cnic),courses(title)&order=issued_at.desc&limit=500',
@@ -318,6 +339,11 @@ async function route(a, b, me, adm) {
       const ks = COLS[b.t]; if (!ks) throw E('Bad table');
       const row = pick(b.row || {}, ks);
       if (b.t === 'gallery' && !S(row.image_url) && !S(row.link)) throw E('Add an image, or a link / PDF');
+      if (b.t === 'resources') {
+        if (!row.course_id || !S(row.title)) throw E('Enter a course ID and a title');
+        if (!S(row.file_path) && !S(row.link_url)) throw E('Upload a PDF or paste a link');
+        if (S(row.file_path) && !/^[\w.-]+\.pdf$/.test(row.file_path)) throw E('Bad file name, upload the PDF again');
+      }
       if (b.t === 'questions') {
         if (!Array.isArray(row.options) || row.options.length < 2 || !(row.answer >= 0 && row.answer < row.options.length)) throw E('Add at least 2 options and a valid correct option number');
         row.answer |= 0;
@@ -349,7 +375,7 @@ async function route(a, b, me, adm) {
     }
     case 'a_upload':
       need(adm);
-      return { url: await upload(b.type, b.data) };
+      return { url: await upload(b.type, b.data, !!b.priv) };
     case 'a_set':
       need(adm);
       if (!SETTING_KEYS.includes(b.key)) throw E('Bad setting');
