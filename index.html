@@ -44,6 +44,7 @@ nav a.btn{color:var(--pt)}
 .cardf{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:12px}.btn.sm{padding:6px 14px;font-size:14px}
 .step{display:flex;gap:14px;align-items:flex-start}.step h3{margin:0 0 .2em}.step p{margin:0}.num{flex:none;width:36px;height:36px;border-radius:50%;background:var(--a);color:#1b1200;font-weight:800;display:grid;place-items:center}
 .st button{background:none;border:0;padding:0 2px;font-size:32px;line-height:1;color:var(--b);cursor:pointer}.st button.on{color:#f5b301}
+.rs{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--b)}
 .live .lh{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}.live p{margin:.3em 0}
 .hp{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}#fc{margin-bottom:6px}
 @media(max-width:560px){.hi{padding:36px 54px 48px}}
@@ -179,6 +180,12 @@ async function liveV(){
   app.innerHTML=`<div class="w"><h2>📅 Live classes</h2><p>Times are shown in your local time.${tok?'':' Login to see the join link of your classes.'}</p>${lv.length?`<div class="grid">${lv.map(liveCard).join('')}</div>`:'<div class="card"><p>No live classes are scheduled right now. Please check again soon.</p></div>'}</div>`;
   if(tok)chatUI();
 }
+/* ---------- PDF / link materials (students get a temporary secure link) ---------- */
+const resList=(rs,title)=>rs.length?`<div class="card"><h3>📎 ${title}</h3>${rs.map(r=>`<div class="rs"><span>${r.type==='pdf'?'📄':'🔗'} ${esc(r.title)}</span><button class="btn sm" onclick="openRes(${r.id})">${r.type==='pdf'?'Open PDF':'Open link'}</button></div>`).join('')}</div>`:'';
+async function openRes(id){
+  const w=window.open('about:blank','_blank');
+  try{const r=await api('file',{id});if(!okUrl(r.url))throw new Error('This file has no valid link');w.location.href=r.url}catch(e){if(w)w.close();err(e)}
+}
 const cardC=c=>`<a class="card cc" href="#/course/${c.id}"><div class="ic">${esc(c.icon)}</div>${c.is_demo?'<span class="badge">FREE DEMO</span>':''}<h3>${esc(c.title)}</h3><p>${esc(c.summary)}</p><div class="cardf"><span class="price">${money(c.price)}</span><span class="btn sm">${c.price>0?'View course':'Start free'}</span></div></a>`;
 
 async function home(){
@@ -292,8 +299,10 @@ async function learn(id){
   if(!D)D=await api('me');
   const c=D.courses.find(x=>x.id==id);if(!c)return go('#/course/'+id);
   const dn=new Set(D.done),p=pct(c,dn),q=p.t?Math.round(p.n/p.t*100):0,ct=D.certs.find(x=>x.course_id==id);
+  const rs=(await api('resources',{course_id:+id}).catch(()=>[])).filter(r=>!r.lesson_id);
   app.innerHTML=`<div class="w"><a href="#/dash">← My learning</a><h2>${esc(c.icon)} ${esc(c.title)}</h2><div class="card"><b>${q}% complete</b> (${p.n} of ${p.t} lessons)<div class="bar"><i style="width:${q}%"></i></div></div>
   ${c.modules.map(m=>`<div class="card"><h3>${esc(m.icon)} ${esc(m.title)}</h3>${m.lessons.map(l=>`<a class="les" href="#/lesson/${l.id}">${dn.has(l.id)?'✅':'⬜'} ${esc(l.title)}</a>`).join('')}</div>`).join('')}
+  ${resList(rs,'Course materials')}
   <div class="card"><h3>🎓 Final test and certificate</h3>${ct?`<a class="btn" href="#/cert/${id}">View certificate</a>`:q===100?`<a class="btn a" href="#/exam/${id}">Start final test</a>`:'<p>Finish all lessons to unlock the final test.</p>'}</div></div>`;
   chatUI();
 }
@@ -301,7 +310,8 @@ async function lesson(id){
   if(!D)D=await api('me');
   const c=D.courses.find(c=>c.modules.some(m=>m.lessons.some(l=>l.id==id)));
   const l=await api('lesson',{id}),L=c?c.modules.flatMap(m=>m.lessons):[],nx=L[L.findIndex(x=>x.id==id)+1];
-  app.innerHTML=`<div class="w" style="max-width:760px"><a href="#/learn/${c?c.id:''}">← Back to course</a><h2>${esc(l.title)}</h2>${yt(l.video_url)}<div class="card">${esc(l.content).replace(/\n/g,'<br>')}</div><button class="btn" id="dn">${D.done.includes(l.id)?'Next':'Mark complete and continue'}</button></div>`;
+  const rs=c?(await api('resources',{course_id:c.id}).catch(()=>[])).filter(r=>r.lesson_id==id):[];
+  app.innerHTML=`<div class="w" style="max-width:760px"><a href="#/learn/${c?c.id:''}">← Back to course</a><h2>${esc(l.title)}</h2>${yt(l.video_url)}<div class="card">${esc(l.content).replace(/\n/g,'<br>')}</div>${resList(rs,'Materials for this lesson')}<button class="btn" id="dn">${D.done.includes(l.id)?'Next':'Mark complete and continue'}</button></div>`;
   $('#dn').onclick=async()=>{try{if(!D.done.includes(l.id)){await api('done',{id:l.id});D.done.push(l.id)}go(nx?'#/lesson/'+nx.id:'#/learn/'+(c?c.id:''))}catch(e){err(e)}};
   chatUI();
 }
