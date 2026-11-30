@@ -42,6 +42,7 @@ const T={
   courses:{c:['id','icon','title','price','is_demo','published'],f:[['title','Title'],['summary','Short summary','ta'],['description','About this course','ta'],['benefits','Why it matters (one point per line)','ta'],['outcomes','What students will learn (one per line)','ta'],['instructor','Instructor name'],['icon','Icon (one emoji)'],['price','Price in Rs. (0 = free)','n'],['is_demo','Free demo course','b'],['published','Published','b'],['position','Order','n']]},
   modules:{c:['id','course_id','icon','title','position','published'],f:[['course_id','Course ID (see Courses tab)','n'],['title','Title'],['description','Description','ta'],['icon','Icon (one emoji)'],['position','Order','n'],['published','Published','b']]},
   lessons:{c:['id','module_id','title','position'],f:[['module_id','Module ID (see Modules tab)','n'],['title','Title'],['content','Lesson text','ta'],['video_url','YouTube link (optional)'],['position','Order','n']]},
+  resources:{c:['id','courses','lessons','title','file_path','link_url'],f:[['course_id','Course ID (see Courses tab)','n'],['lesson_id','Lesson ID (optional: shows inside that lesson; empty = whole course)','n'],['title','Title students will see'],['file_path','PDF file: choose a PDF (max 3 MB). It stays private; only enrolled students can open it','pdfp'],['link_url','Or paste a link instead (Google Drive etc., good for big PDFs)'],['position','Order','n']]},
   questions:{c:['id','module_id','question','answer'],f:[['module_id','Module ID','n'],['question','Question','ta'],['options','Options (one per line)','ta'],['answer','Correct option number (1, 2, 3...)','n']]},
   live_classes:{c:['id','course_id','title','starts_at','duration_min','instructor','link'],f:[['title','Class title'],['course_id','Course ID (leave empty = open to all registered students)','n'],['starts_at','Date and time','dt'],['duration_min','Length in minutes','n'],['instructor','Instructor name'],['link','Zoom / Meet / YouTube Live link'],['zoom_id','Zoom meeting ID (optional)'],['passcode','Passcode (optional)'],['notes','Notes for students','ta']]},
   announcements:{c:['id','title','pinned','created_at'],f:[['title','Title'],['body','Message','ta'],['pinned','Pin to top','b']]},
@@ -82,9 +83,9 @@ const loc=x=>x?new Date(new Date(x)-new Date(x).getTimezoneOffset()*6e4).toISOSt
 function edit(t,id){
   const c=T[t],r={...(id?cache[t].find(x=>x.id==id):{})};
   if(t==='questions'&&id){r.options=r.options.join('\n');r.answer=r.answer+1}
-  dlg.innerHTML=`<form id="df"><h3>${id?'Edit':'Add'} ${t.replace('_',' ')}</h3>${c.f.map(([k,l,ty])=>`<label>${l}${ty==='ta'?`<textarea name="${k}" rows="5">${esc(r[k])}</textarea>`:ty==='b'?`<input name="${k}" type="checkbox" ${(id?r[k]:k==='published')?'checked':''}>`:ty==='img'||ty==='doc'?`<input name="${k}" type="text" value="${esc(r[k])}"><input type="file" data-f="${k}" accept="${ty==='img'?'image/*':'application/pdf,image/*'}">`:ty==='dt'?`<input name="${k}" type="datetime-local" value="${loc(r[k])}" required>`:`<input name="${k}" type="${ty==='n'?'number':'text'}" value="${esc(r[k])}">`}</label>`).join('')}<button class="btn">Save</button> <button type="button" onclick="dlg.close()">Cancel</button></form>`;
+  dlg.innerHTML=`<form id="df"><h3>${id?'Edit':'Add'} ${t.replace('_',' ')}</h3>${c.f.map(([k,l,ty])=>`<label>${l}${ty==='ta'?`<textarea name="${k}" rows="5">${esc(r[k])}</textarea>`:ty==='b'?`<input name="${k}" type="checkbox" ${(id?r[k]:k==='published')?'checked':''}>`:ty==='pdfp'?`<input name="${k}" type="text" value="${esc(r[k])}" readonly><input type="file" data-f="${k}" data-priv="1" accept="application/pdf">`:ty==='img'||ty==='doc'?`<input name="${k}" type="text" value="${esc(r[k])}"><input type="file" data-f="${k}" accept="${ty==='img'?'image/*':'application/pdf,image/*'}">`:ty==='dt'?`<input name="${k}" type="datetime-local" value="${loc(r[k])}" required>`:`<input name="${k}" type="${ty==='n'?'number':'text'}" value="${esc(r[k])}">`}</label>`).join('')}<button class="btn">Save</button> <button type="button" onclick="dlg.close()">Cancel</button></form>`;
   dlg.showModal();
-  dlg.querySelectorAll('input[type=file]').forEach(fi=>fi.onchange=async()=>{const f=fi.files[0];if(!f)return;const t=fi.previousElementSibling,old=t.value;t.value='Uploading…';try{t.value=await uploadFile(f)}catch(x){t.value=old;alert(x.message)}});
+  dlg.querySelectorAll('input[type=file]').forEach(fi=>fi.onchange=async()=>{const f=fi.files[0];if(!f)return;const t=fi.previousElementSibling,old=t.value;t.value='Uploading…';try{t.value=await uploadFile(f,fi.dataset.priv==='1')}catch(x){t.value=old;alert(x.message)}});
   $('#df').onsubmit=async e=>{
     e.preventDefault();const row={};
     if([...e.target.querySelectorAll('input[type=text]')].some(i=>i.value==='Uploading…'))return alert('Please wait, the file is still uploading');
@@ -136,8 +137,9 @@ async function settings(p){
   };
 }
 // Photos are shrunk in the browser (max 1600px) so uploads stay small; PDFs are sent as they are (max 3 MB).
-async function uploadFile(f){
+async function uploadFile(f,priv){
   let type=f.type,data;
+  if(priv&&type!=='application/pdf')throw new Error('Please choose a PDF file');
   if(type.startsWith('image/')){
     const bm=await createImageBitmap(f),k=Math.min(1,1600/Math.max(bm.width,bm.height)),c=document.createElement('canvas');
     c.width=Math.round(bm.width*k);c.height=Math.round(bm.height*k);c.getContext('2d').drawImage(bm,0,0,c.width,c.height);
@@ -146,7 +148,7 @@ async function uploadFile(f){
     if(f.size>3e6)throw new Error('PDF is too large (max 3 MB)');
     data=await new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]);r.onerror=no;r.readAsDataURL(f)});
   }else throw new Error('Please choose an image or a PDF');
-  return (await api('a_upload',{type,data})).url;
+  return (await api('a_upload',{type,data,priv:!!priv})).url;
 }
 show();
 </script>
